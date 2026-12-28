@@ -1,4 +1,4 @@
-/* IntelliHOA live demo 2.0.1. (c) Intellisoft Technologies, Inc. */
+/* IntelliHOA live demo 2.0.2. (c) Intellisoft Technologies, Inc. */
 (function(){
 /* gas-shim.js: the parts of Google Apps Script that IntelliHOA uses, in memory. Used by the tests (Node) and the live demo (browser). */
 (function (root) {
@@ -48,9 +48,13 @@ var HomeApi = {
   boot: function (p, c) {
     var ents = {}; Object.keys(ENT).forEach(function (k) { var e = ENT[k]; if (!e.read[c.role] && e.create.indexOf(c.role) < 0) return; var tag = OUTSIDE[c.role];
       ents[k] = { label: e.label, plural: e.plural, group: e.group, title: e.title, prefix: e.prefix, hidden: !!e.hidden, create: e.create.indexOf(c.role) >= 0, statuses: e.flow ? Object.keys(e.flow).concat([].concat.apply([], Object.keys(e.flow).map(function (s) { return e.flow[s].map(function (m) { return m.to; }); }))).filter(function (x, i, a) { return a.indexOf(x) === i; }) : [], fields: e.fields.filter(function (f) { return !(tag && f.int); }).map(function (f) { return Object.assign({}, f, { fill: !f.sys && (!tag || !!f[tag]) }); }) }; });
-    var lk = {}; [['units', 'number'], ['people', 'name'], ['vendors', 'name'], ['amenities', 'name'], ['meetings', 'title'], ['policies', 'kind'], ['assets', 'name'], ['workorders', 'title'], ['rfps', 'title']].forEach(function (x) { if (ENT[x[0]].read[c.role]) lk[x[0]] = Db.filter(c.b, x[0], function (r) { return canSee_(c, x[0], r); }).map(function (r) { return [r.id, x[0] === 'policies' ? r.kind + ', ' + r.carrier : (r.no && x[0] === 'workorders' ? r.no + ' ' : '') + r[x[1]]]; }); });
+    if (ents.people && c.role === 'owner') { // owners get a directory, not the contact list
+      var dm = directoryMode_(c), pe = ents.people; if (dm === 'company') { pe.title = 'company'; pe.fields.sort(function (a, b) { return (b.k === 'company') - (a.k === 'company'); }).forEach(function (f) { if (f.k === 'name' || f.k === 'kind') delete f.list; if (f.k === 'name') f.l = 'Contact name, never shown to others'; }); } else pe.fields.forEach(function (f) { if (f.k === 'kind') delete f.list; });
+      pe.fields.forEach(function (f) { if (f.k === 'consent') f.fill = false; }); pe.plural = dm === 'company' ? 'Company directory' : dm === 'off' ? 'My contact details' : 'Directory'; pe.label = 'Directory entry';
+    }
+    var lk = {}; [['units', 'number'], ['people', 'name'], ['vendors', 'name'], ['amenities', 'name'], ['meetings', 'title'], ['policies', 'kind'], ['assets', 'name'], ['workorders', 'title'], ['rfps', 'title']].forEach(function (x) { if (ENT[x[0]].read[c.role]) lk[x[0]] = Db.filter(c.b, x[0], function (r) { return canSee_(c, x[0], r); }).map(function (r) { return [r.id, x[0] === 'people' && c.role === 'owner' && !personIsMe_(c, r) ? listName_(c, r) : x[0] === 'policies' ? r.kind + ', ' + r.carrier : (r.no && x[0] === 'workorders' ? r.no + ' ' : '') + r[x[1]]]; }); });
     var pl = planOf_(c.org);
-    return { assoc: { id: c.a.id, name: c.a.name, type: c.a.type, address: c.a.address, slug: c.a.slug, sample: !!c.a.sample }, role: c.role, roleLabel: ROLES[c.role].label, caps: c.caps, staff: c.staff, units: c.units.map(function (id) { return { id: id, number: unitNo_(c, id) }; }), vendorId: c.vendorId, ents: ents, look: lk, accounts: c.caps.finance ? accounts_(c).filter(function (a) { return !a.inactive; }).map(function (a) { return { id: a.id, name: a.name, type: a.type, fund: a.fund }; }) : [], plan: { key: pl.key, label: pl.label, daysLeft: pl.daysLeft }, today: today_(), settings: { publicPage: c.s.publicPage, graceDays: c.s.graceDays, parkingRules: c.staff ? c.s.parkingRules : undefined } };
+    return { assoc: { id: c.a.id, name: c.a.name, type: c.a.type, address: c.a.address, slug: c.a.slug, sample: !!c.a.sample }, role: c.role, roleLabel: ROLES[c.role].label, caps: c.caps, staff: c.staff, units: c.units.map(function (id) { return { id: id, number: unitNo_(c, id) }; }), vendorId: c.vendorId, ents: ents, look: lk, accounts: c.caps.finance ? accounts_(c).filter(function (a) { return !a.inactive; }).map(function (a) { return { id: a.id, name: a.name, type: a.type, fund: a.fund }; }) : [], plan: { key: pl.key, label: pl.label, daysLeft: pl.daysLeft }, today: today_(), settings: { directory: directoryMode_(c), publicPage: c.s.publicPage, graceDays: c.s.graceDays, parkingRules: c.staff ? c.s.parkingRules : undefined } };
   },
   home: function (p, c) {
     var t = today_(), out = { attention: attention_(c).slice(0, 40), news: Db.filter(c.b, 'announcements', function (r) { return r.status === 'Published' && canSee_(c, 'announcements', r) && (!r.until || r.until >= t); }).slice(-4).reverse().map(function (r) { return { id: r.id, title: r.title, body: String(r.body).slice(0, 220), urgent: r.urgent, on: (r.statusAt || r.created).slice(0, 10) }; }), next: [] };
@@ -111,10 +115,10 @@ var PeopleApi = {
   decide: function (p, c) { need_(c, 'people'); writable_(c); return tx_(function () { var r = copy_(Db.get(c.b, 'JoinRequests', p.id) || bad_('Not found.')); if (r.status !== 'New') bad_('This request was already handled.'); r.status = p.approve ? 'Approved' : 'Declined'; r.by = c.user.name; if (p.approve) { var u = Db.get(c.b, 'units', p.unitId) || bad_('Choose the unit this person belongs to.'); var x = Db.find(c.b, 'people', function (y) { return y.email === r.email; }) || create_(c, 'people', { name: r.name, email: r.email, phone: r.phone, kind: r.kind, notices: true }); if (r.kind === 'Owner' && !u.ownerId || r.kind === 'Tenant' && !u.tenantId) { u = copy_(u); u[r.kind === 'Owner' ? 'ownerId' : 'tenantId'] = x.id; stamp_(c, u, r.kind + ' added: ' + r.name); Db.put(c.b, 'units', u); } invite_(c, { email: r.email, role: 'owner', unitIds: [u.id] }); } Db.put(c.b, 'JoinRequests', r); audit_(c.b, c.email, 'access.request-' + r.status.toLowerCase(), r.email); return {}; }); }
 };
 var SettingsApi = {
-  view: function (p, c) { need_(c, 'settings'); return { name: c.a.name, type: c.a.type, address: c.a.address, slug: c.a.slug, types: ASSOC_TYPES, s: c.s, url: APP.url + '/c/?a=' + c.a.slug, ai: aiOn_(c) }; },
+  view: function (p, c) { need_(c, 'settings'); return { name: c.a.name, type: c.a.type, address: c.a.address, slug: c.a.slug, types: ASSOC_TYPES, s: c.s, directory: directoryMode_(c), url: APP.url + '/c/?a=' + c.a.slug, ai: aiOn_(c) }; },
   save: function (p, c) {
     need_(c, 'settings'); writable_(c); var d = p.data || {}, s = {}, num = function (k, l, max) { if (d[k] === undefined) return; var v = Number(d[k]); if (!isFinite(v) || v < 0 || v > max || v !== Math.floor(v)) bad_(l + ': enter a whole number up to ' + max + '.'); s[k] = v; }, mon = function (k, l) { if (d[k] === undefined) return; var v = cents_(d[k] === '' ? 0 : d[k]); if (v === null || v < 0) bad_(l + ': enter an amount.'); s[k] = v; };
-    num('graceDays', 'Grace period', 90); num('dueDay', 'Due day', 28); if (s.dueDay === 0) bad_('Due day: choose 1 to 28.'); num('quorumPct', 'Quorum', 100); num('invoiceApprovals', 'Approvals', 5); if (s.invoiceApprovals === 0) bad_('Invoices need at least one approval.'); mon('lateFee', 'Late fee'); mon('managerLimit', 'Manager limit'); ['allowSelfApproval', 'publicPage'].forEach(function (k) { if (d[k] !== undefined) s[k] = !!d[k]; }); if (d.votingWeight) s.votingWeight = d.votingWeight === 'ownership' ? 'ownership' : 'unit'; if (d.aiMode) s.aiMode = ['off', 'masked', 'full'].indexOf(d.aiMode) >= 0 ? d.aiMode : 'masked'; ['tagline', 'contactPhone'].forEach(function (k) { if (d[k] !== undefined) s[k] = str_(d[k], 200); }); if (d.contactEmail !== undefined) { if (d.contactEmail && !email_(d.contactEmail)) bad_('Contact email is not valid.'); s.contactEmail = email_(d.contactEmail); }
+    num('graceDays', 'Grace period', 90); num('dueDay', 'Due day', 28); if (s.dueDay === 0) bad_('Due day: choose 1 to 28.'); num('quorumPct', 'Quorum', 100); num('invoiceApprovals', 'Approvals', 5); if (s.invoiceApprovals === 0) bad_('Invoices need at least one approval.'); mon('lateFee', 'Late fee'); mon('managerLimit', 'Manager limit'); ['allowSelfApproval', 'publicPage'].forEach(function (k) { if (d[k] !== undefined) s[k] = !!d[k]; }); if (d.votingWeight) s.votingWeight = d.votingWeight === 'ownership' ? 'ownership' : 'unit'; if (d.aiMode) s.aiMode = ['off', 'masked', 'full'].indexOf(d.aiMode) >= 0 ? d.aiMode : 'masked'; if (d.directory) s.directory = ['company', 'people', 'off'].indexOf(d.directory) >= 0 ? d.directory : 'company'; ['tagline', 'contactPhone'].forEach(function (k) { if (d[k] !== undefined) s[k] = str_(d[k], 200); }); if (d.contactEmail !== undefined) { if (d.contactEmail && !email_(d.contactEmail)) bad_('Contact email is not valid.'); s.contactEmail = email_(d.contactEmail); }
     if (d.parkingRules) { s.parkingRules = {}; ['Residential', 'General office', 'Medical office', 'Retail', 'Other'].forEach(function (k) { var v = Number(d.parkingRules[k] || 0); if (!isFinite(v) || v < 0) bad_('Parking rules: enter square feet per space.'); s.parkingRules[k] = v; }); }
     return tx_(function () { var a = saveSettings_(c, s); if (d.name) { a = copy_(a); a.name = str_(d.name, 100); if (ASSOC_TYPES.indexOf(d.type) >= 0) a.type = d.type; a.address = str_(d.address, 300); if (d.slug && slug_(d.slug) !== a.slug) { var sl = slug_(d.slug); if (sl.length < 3 || Db.find(CTRL, 'Assocs', function (x) { return x.slug === sl && x.id !== a.id; })) bad_('That public address is taken or too short.'); a.slug = sl; } Db.put(CTRL, 'Assocs', a); } return {}; });
   },
@@ -125,7 +129,7 @@ var SettingsApi = {
 };
 function ownerEmails_() { return (props_().getProperty('PLATFORM_OWNERS') || '').split(/[,\s]+/).filter(Boolean); }
 var IMPORTS = {
-  units: { label: 'Units and owners', cols: [['number', 'Unit', /^(unit|number|unit ?(no|number|#)|lot)$/i, 1], ['building', 'Building', /build|bldg/i], ['floor', 'Floor', /floor|level/i], ['use', 'Use', /^(use|type)|classif/i], ['sqft', 'Square feet', /sq|area/i], ['ownershipPct', 'Ownership %', /owner.*(%|pct|percent)|interest|percent/i], ['occupancy', 'Occupancy', /occup/i], ['owner', 'Owner name', /^owner( ?name)?$|^name$/i], ['email', 'Owner email', /e-?mail/i], ['phone', 'Owner phone', /phone|mobile/i], ['address', 'Mailing address', /address/i], ['balance', 'Opening balance', /balance|owed/i]] },
+  units: { label: 'Units and owners', cols: [['number', 'Unit', /^(unit|number|unit ?(no|number|#)|lot)$/i, 1], ['building', 'Building', /build|bldg/i], ['floor', 'Floor', /floor|level/i], ['use', 'Use', /^(use|type)|classif/i], ['sqft', 'Square feet', /sq|area/i], ['ownershipPct', 'Ownership %', /owner.*(%|pct|percent)|interest|percent/i], ['occupancy', 'Occupancy', /occup/i], ['owner', 'Owner name', /^owner( ?name)?$|^name$/i], ['company', 'Owner company', /company|business|firm|entity/i], ['email', 'Owner email', /e-?mail/i], ['phone', 'Owner phone', /phone|mobile/i], ['address', 'Mailing address', /address/i], ['balance', 'Opening balance', /balance|owed/i]] },
   vendors: { label: 'Vendors', cols: [['name', 'Vendor', /vendor|company|^name$/i, 1], ['service', 'Service', /service|trade|categ/i], ['contact', 'Contact', /contact/i], ['email', 'Email', /e-?mail/i], ['phone', 'Phone', /phone/i], ['address', 'Address', /address/i], ['coiExpires', 'Insurance expires', /insur|coi/i], ['w9', 'W-9 on file', /w-?9/i]] },
   opening: { label: 'Opening account balances', cols: [['account', 'Account number', /account|number|code/i, 1], ['debit', 'Debit', /debit/i], ['credit', 'Credit', /credit/i], ['amount', 'Balance', /balance|amount/i]] },
   people: { label: 'Tenants and contacts', cols: [['name', 'Name', /name/i, 1], ['unit', 'Unit', /unit/i], ['kind', 'Type', /type|kind/i], ['email', 'Email', /e-?mail/i], ['phone', 'Phone', /phone/i]] }
@@ -154,7 +158,7 @@ function pick_(k, f, v, def) { var o = ENT[k].fields.filter(function (x) { retur
 function saveImport_(c, kind, items, date) {
   if (kind === 'units') requireUnits_(c, items.length); var open = [];
   items.forEach(function (x) { var d = x.d;
-    if (kind === 'units') { var pid = ''; if (d.owner) { var ex = d.email && Db.find(c.b, 'people', function (p) { return p.email === d.email; }); pid = (ex || create_(c, 'people', { name: d.owner, email: d.email, phone: d.phone, address: d.address, kind: 'Owner', notices: true })).id; } var u = create_(c, 'units', { number: d.number, building: d.building, floor: d.floor, use: d.use, sqft: d.sqft, ownershipPct: d.ownershipPct, occupancy: d.occupancy, ownerId: pid }); var b = cents_(d.balance || 0); if (b) open.push([u.id, b]); }
+    if (kind === 'units') { var pid = ''; if (d.owner) { var ex = d.email && Db.find(c.b, 'people', function (p) { return p.email === d.email; }); pid = (ex || create_(c, 'people', { name: d.owner, email: d.email, phone: d.phone, address: d.address, kind: 'Owner', company: d.company, notices: true })).id; } var u = create_(c, 'units', { number: d.number, building: d.building, floor: d.floor, use: d.use, sqft: d.sqft, ownershipPct: d.ownershipPct, occupancy: d.occupancy, ownerId: pid }); var b = cents_(d.balance || 0); if (b) open.push([u.id, b]); }
     if (kind === 'vendors') create_(c, 'vendors', { name: d.name, service: d.service, contact: d.contact, email: d.email, phone: d.phone, address: d.address, coiExpires: d.coiExpires, w9: /^(y|yes|true|1|x)$/i.test(d.w9) });
     if (kind === 'people') { var q = create_(c, 'people', { name: d.name, email: d.email, phone: d.phone, kind: d.kind, notices: true }); if (d.unitId && (d.kind === 'Tenant' || d.kind === 'Owner')) { var w = copy_(Db.get(c.b, 'units', d.unitId)); w[d.kind === 'Owner' ? 'ownerId' : 'tenantId'] = q.id; stamp_(c, w, d.kind + ' added'); Db.put(c.b, 'units', w); } }
   });
@@ -561,7 +565,7 @@ function checkPay_(c, id) {
 }
 
 
-var APP = { name: 'IntelliHOA', version: '2.0.1', url: 'https://hoa.intellisoft-tech.com', support: 'info@intellisoft-tech.com' };
+var APP = { name: 'IntelliHOA', version: '2.0.2', url: 'https://hoa.intellisoft-tech.com', support: 'info@intellisoft-tech.com' };
 var ROLES = {
   admin:      { label: 'Administrator', staff: true },
   manager:    { label: 'Manager', staff: true },
@@ -716,8 +720,9 @@ function seedWestbrook_(c) {
   var F = ['Alicia', 'Ben', 'Carla', 'Deepak', 'Elena', 'Frank', 'Grace', 'Hassan', 'Irene', 'Jonah', 'Kavita', 'Liam', 'Maya', 'Noah', 'Olivia', 'Pedro', 'Quinn', 'Rosa', 'Samir', 'Tara'], L = ['Alvarez', 'Boyd', 'Chen', 'Dawson', 'Ellis', 'Farouk', 'Gupta', 'Hughes', 'Ibarra', 'Jensen', 'Kim', 'Lopez', 'Mbeki', 'Novak', 'Osei', 'Park', 'Reyes', 'Singh', 'Tran', 'Ward', 'Young', 'Zhou'], list = [];
   [['A', 8, 6, 0], ['B', 5, 10, 1], ['C', 11, 4, 2]].forEach(function (b) { for (var f = 1; f <= b[2] + (b[3] ? 1 : 0); f++) for (var i = 1; i <= (f > b[2] ? b[3] : b[1]); i++) list.push([b[0], f, b[0] + '-' + f + pad2_(i)]); });
   var sq = list.map(function () { return 800 + Math.round(rnd() * 24) * 100; }), pc = split_(1000000, sq).map(function (x) { return x / 10000; }), U = {}, n = 0;
+  var firm = function (no, nm) { var l = nm.split(' ')[1], k = no.charCodeAt(0) + +no.slice(2); return no === 'A-101' ? 'Bell and Associates' : l + ' ' + (med[no] ? ['Dental Group', 'Family Medicine', 'Physical Therapy', 'Eye Care'] : ret[no] ? ['Coffee', 'Print Shop', 'Market', 'Florist'] : ['Consulting', 'Law Office', 'Insurance Agency', 'Engineering', 'Accounting', 'Design'])[k % (med[no] || ret[no] ? 4 : 6)]; };
   list.forEach(function (x, i) {
-    var no = x[2], nm = no === 'A-101' ? 'Marcus Bell' : F[n % 20] + ' ' + L[(n * 7) % 22]; n++; var p = add('people', { name: nm, kind: 'Owner', email: no === 'A-101' ? 'marcus@example.com' : no.toLowerCase() + '@example.com', phone: '(555) 010-' + (1000 + i), notices: true, directory: i % 3 === 0 });
+    var no = x[2], nm = no === 'A-101' ? 'Marcus Bell' : F[n % 20] + ' ' + L[(n * 7) % 22]; n++; var p = add('people', { name: nm, kind: 'Owner', email: no === 'A-101' ? 'marcus@example.com' : no.toLowerCase() + '@example.com', phone: '(555) 010-' + (1000 + i), notices: true, company: firm(no, nm), directory: i % 3 === 0, shareEmail: i % 6 === 0, sharePhone: i % 9 === 0, consent: i % 3 === 0 ? 'Signed form on file (sample)' : '' });
     U[no] = add('units', { number: no, building: 'Building ' + x[0], floor: x[1], use: med[no] ? 'Medical office' : ret[no] ? 'Retail' : 'General office', sqft: sq[i], ownershipPct: pc[i], ownerId: p.id, occupancy: vac[no] ? 'Vacant' : i % 4 === 1 ? 'Leased' : 'Owner-occupied', since: addMonths_(m0, -12 - i % 60) });
   });
   for (var i = 0, k = 0; i < 145; i++) { var un = list[k % 145][2]; add('parking', { number: 'P-' + (i + 1), kind: i > 139 ? 'Accessible' : 'Reserved', location: ['North lot', 'East lot', 'Garage'][Math.floor(i / 49)], unitId: i < 142 ? U[un].id : '', permit: i < 142 ? 'PM-' + (2000 + i) : '', expires: i < 142 ? (i % 29 === 0 ? ago(20) : addMonths_(m0, 6 + i % 9)) : '' }); if (i < 142) k++; }
@@ -984,6 +989,15 @@ var HOOKS = {
       if (old && old.tenantId && old.tenantId !== r.tenantId) unlinkUnit_(c, r.id, old.tenantId);
     }
   },
+  people: {
+    before: function (c, r, old) {
+      if (!r.directory) { r.shareEmail = false; r.sharePhone = false; r.consent = ''; return; }
+      if (r.directory && directoryMode_(c) === 'company' && !r.company) bad_('This association lists companies only. Enter the company name first.');
+      var fresh = ['directory', 'shareEmail', 'sharePhone'].some(function (k) { return r[k] && !(old && old[k]); }); if (!fresh) return;
+      if (personIsMe_(c, r)) r.consent = 'Given in the portal by ' + c.user.name + ', ' + fmtDate_(today_());
+      else if (!r.consent || (old && old.consent === r.consent)) bad_('Enter how this new permission was given, for example "Signed form, Jan 5". The owner can also turn it on in the portal.');
+    }
+  },
   parking: { before: function (c, r) { if (Db.find(c.b, 'parking', function (x) { return x.id !== r.id && x.number === r.number; })) bad_('Space ' + r.number + ' already exists.'); } },
   transfers: {
     before: function (c, r, old) { if (!old && Db.find(c.b, 'transfers', function (t) { return t.unitId === r.unitId && ['Requested', 'Package ready'].indexOf(t.status) >= 0; })) bad_('This unit already has an open transfer.'); },
@@ -991,7 +1005,7 @@ var HOOKS = {
     moved: function (c, r, from) {
       if (r.status === 'Package ready') { if (r.fee > 0) post_(c, { date: today_(), memo: 'Resale package fee', src: { t: 'charge', id: r.unitId }, key: 'resale:' + r.id, lines: [{ a: AR, d: r.fee, u: r.unitId }, { a: '4300', c: r.fee }] }); tellUnit_(c, r.unitId, 'Your resale package is ready', 'The resale package for unit ' + unitNo_(c, r.unitId) + ' is ready to download.', '/app/#transfers/' + r.id, 'Open the package'); }
       if (r.status === 'Closed') {
-        var p = r.buyerEmail && Db.find(c.b, 'people', function (x) { return x.email === r.buyerEmail; }); p = p || create_(c, 'people', { name: r.buyer, email: r.buyerEmail || '', phone: r.buyerPhone || '', kind: 'Owner', notices: true });
+        var p = r.buyerEmail && Db.find(c.b, 'people', function (x) { return x.email === r.buyerEmail; }); p = p || create_(c, 'people', { name: r.buyer, email: r.buyerEmail || '', phone: r.buyerPhone || '', kind: 'Owner', company: c.a.type === 'Commercial condominium' ? r.buyer : '', notices: true });
         var u = copy_(Db.get(c.b, 'units', r.unitId)), old = copy_(u); u.ownerId = p.id; u.tenantId = ''; u.occupancy = 'Owner-occupied'; u.since = r.closedOn; HOOKS.units.before(c, u, old); stamp_(c, u, 'New owner: ' + r.buyer); Db.put(c.b, 'units', u); audit_(c.b, c.email, 'units.transfer', u.id, { to: r.buyer });
         if (r.buyerEmail) invite_(c, { email: r.buyerEmail, role: 'owner', unitIds: [u.id] });
       }
@@ -1228,7 +1242,7 @@ function canSee_(c, k, r) {
   if (!how) return false;
   if (how === 'own') {
     if (k === 'units') return c.units.indexOf(r.id) >= 0;
-    if (k === 'people') return r.userId === c.user.id || (r.email && r.email === c.email) || (!!r.directory && c.units.length > 0) || c.units.some(function (u) { var x = Db.get(c.b, 'units', u); return x && (x.ownerId === r.id || x.tenantId === r.id); });
+    if (k === 'people') return r.userId === c.user.id || (r.email && r.email === c.email) || (listed_(c, r) && c.units.length > 0) || c.units.some(function (u) { var x = Db.get(c.b, 'units', u); return x && (x.ownerId === r.id || x.tenantId === r.id); });
     return !!own_(c, r);
   }
   if (how === 'vendor') return !!c.vendorId && (k === 'vendors' ? r.id === c.vendorId : r.vendorId === c.vendorId);
@@ -1243,9 +1257,10 @@ function canSee_(c, k, r) {
   return false;
 }
 function view_(c, k, r, full) {
+  if (k === 'people' && c.role === 'owner') { if (!personIsMe_(c, r)) return listing_(c, r, full); if (!full) r = Object.assign({}, r, { company: r.company || r.name }); }
   var e = ent_(k), out = { id: r.id, no: r.no, status: r.status, rev: r.rev, created: r.created, updated: r.updated, _l: {} }, outside = !!OUTSIDE[c.role];
   e.fields.forEach(function (f) {
-    if (outside && f.int) return; if (k === 'people' && c.role === 'owner' && !personIsMe_(c, r) && ['name', 'kind', 'email', 'phone'].indexOf(f.k) < 0) return;
+    if (outside && f.int) return;
     var v = r[f.k]; if (v === undefined) return; if (!full && f.t === 'area') { if (String(v).length > 160) v = String(v).slice(0, 157) + '...'; } out[f.k] = v;
     if (f.t === 'ref' && v) out._l[f.k] = labelOf_(c, f.ref, v);
   });
@@ -1258,6 +1273,14 @@ function view_(c, k, r, full) {
     out.fileInfo = {}; (r.files || []).forEach(function (id) { var x = Db.get(c.b, 'Files', id); if (x) out.fileInfo[id] = { name: x.name, size: x.size, mime: x.mime }; });
   }
   return out;
+}
+function directoryMode_(c) { return c.s.directory || (c.a.type === 'Commercial condominium' ? 'company' : 'people'); }
+function listed_(c, r) { var m = directoryMode_(c); return m !== 'off' && !!r.directory && (m === 'people' || !!r.company); }
+function listName_(c, r) { return directoryMode_(c) === 'company' && r.company ? r.company : r.name; }
+function listing_(c, r, full) {
+  var co = directoryMode_(c) === 'company', out = { id: r.id, _l: {}, name: listName_(c, r), company: co ? listName_(c, r) : r.company || '' };
+  if (r.directory && r.shareEmail) out.email = r.email; if (r.directory && r.sharePhone) out.phone = r.phone;
+  if (full) { out.comments = []; out.history = []; out.fileInfo = {}; out.can = { edit: false, del: false, comment: false, moves: [] }; } return out;
 }
 function personIsMe_(c, r) { return r.userId === c.user.id || (r.email && r.email === c.email); }
 function labelOf_(c, k, id) { var r = Db.get(c.b, k, id); return r ? String(r[ENT[k].title] || r.title || r.no || '') : 'Removed'; }
@@ -1335,7 +1358,7 @@ var RecordsApi = {
   comment: function (p, c) {
     writable_(c); var t = str_(p.text, 4000); if (!t) bad_('Write a message first.');
     return tx_(function () {
-      var r = Db.get(c.b, p.e, p.id); ent_(p.e); if (!r || !canSee_(c, p.e, r)) fail_('missing', 'This record does not exist or you cannot open it.');
+      var r = Db.get(c.b, p.e, p.id); ent_(p.e); if (!r || !canSee_(c, p.e, r)) fail_('missing', 'This record does not exist or you cannot open it.'); if (p.e === 'people' && c.role === 'owner' && !personIsMe_(c, r)) deny_();
       r = copy_(r); var inside = !OUTSIDE[c.role]; r.comments = (r.comments || []).concat([{ ts: nowIso_(), by: c.user.name, role: ROLES[c.role].label, text: t, internal: inside && !!p.internal }]).slice(-150); r.rev++; if (p.e === 'messages' && r.status === 'Closed') r.status = 'Open'; Db.put(c.b, p.e, r);
       if (!(inside && p.internal)) { // tell the other side
         var title = String(r[ENT[p.e].title] || ENT[p.e].label);
@@ -1356,7 +1379,7 @@ var RecordsApi = {
   restore: function (p, c) { writable_(c); if (S_.indexOf(c.role) < 0) deny_(); return tx_(function () { var t = Db.get(c.b, 'Trash', p.id); if (!t) bad_('This record is no longer in the recycle bin.'); if (t.table === 'units') requireUnits_(c, 1); Db.put(c.b, t.table, t.rec); Db.del(c.b, 'Trash', t.id); audit_(c.b, c.email, t.table + '.restore', t.id); return {}; }); },
   search: function (p, c) {
     var q = str_(p.q, 80).toLowerCase(), out = []; if (q.length < 2) return out;
-    Object.keys(ENT).forEach(function (k) { var e = ENT[k]; if (!e.read[c.role] || out.length > 40) return; Db.all(c.b, k).forEach(function (r) { var t = String(r[e.title] || r.title || ''); if (out.length < 40 && (t + ' ' + (r.no || '') + ' ' + (r.email || '')).toLowerCase().indexOf(q) >= 0 && canSee_(c, k, r)) out.push({ e: k, id: r.id, title: t, no: r.no, kind: e.label, status: r.status }); }); });
+    Object.keys(ENT).forEach(function (k) { var e = ENT[k]; if (!e.read[c.role] || out.length > 40) return; Db.all(c.b, k).forEach(function (r) { var other = k === 'people' && c.role === 'owner' && !personIsMe_(c, r), t = other ? listName_(c, r) : String(r[e.title] || r.title || '') + (k === 'people' && r.company ? ', ' + r.company : ''); if (out.length < 40 && (t + ' ' + (r.no || '') + ' ' + (other ? '' : r.email || '')).toLowerCase().indexOf(q) >= 0 && canSee_(c, k, r)) out.push({ e: k, id: r.id, title: t, no: r.no, kind: e.label, status: r.status }); }); });
     return out;
   }
 };
@@ -1382,7 +1405,7 @@ var ENT = {
   units: { label: 'Unit', plural: 'Units', group: 'Community', title: 'number', read: readAll_({ owner: 'own', concierge: 'all' }), create: S_, edit: S_, del: ['admin'],
     fields: ['number|Unit|text|req list', 'building|Building|text|list', 'floor|Floor|num|', 'use|Use|select|list|Residential,General office,Medical office,Retail,Other', 'sqft|Square feet|num|list', 'ownershipPct|Ownership %|pct|', 'ownerId|Owner|ref:people|list', 'tenantId|Tenant|ref:people|', 'occupancy|Occupancy|select|list|Owner-occupied,Leased,Vacant', 'since|Since|date|', 'assessment|Monthly assessment override|money|int', 'notes|Internal notes|area|int'] },
   people: { label: 'Person', plural: 'People', group: 'Community', title: 'name', read: readAll_({ owner: 'own', concierge: 'all' }), create: S_, edit: S_.concat('owner'), del: S_,
-    fields: ['name|Name|text|req list o', 'kind|Type|select|list|Owner,Tenant,Board member,Emergency contact,Other', 'email|Email|email|list o', 'phone|Phone|phone|list o', 'address|Mailing address|area|o', 'language|Preferred language|text|o', 'directory|Show in resident directory|bool|o', 'notices|Email notices|bool|o', 'notes|Internal notes|area|int'] },
+    fields: ['name|Name|text|req list o', 'company|Company|text|list o', 'kind|Type|select|list|Owner,Tenant,Board member,Emergency contact,Other', 'email|Email|email|list o', 'phone|Phone|phone|list o', 'address|Mailing address|area|o', 'language|Preferred language|text|o', 'directory|Permission: list in the owner directory|bool|o', 'shareEmail|Permission: show email in the directory|bool|o', 'sharePhone|Permission: show phone in the directory|bool|o', 'consent|How permission was given|text|', 'notices|Email notices|bool|o', 'notes|Internal notes|area|int'] },
   parking: { label: 'Parking space', plural: 'Parking spaces', group: 'Community', title: 'number', read: readAll_({ owner: 'own', concierge: 'all' }), create: S_, edit: S_, del: S_,
     fields: ['number|Space|text|req list', 'kind|Kind|select|req list|Reserved,Shared,Accessible,Visitor', 'location|Location|text|list', 'unitId|Assigned unit|ref:units|list', 'permit|Permit number|text|list', 'plate|Vehicle plate|text|', 'expires|Permit expires|date|list', 'notes|Internal notes|area|int'] },
   zoning: { label: 'Zoning record', plural: 'Zoning and variances', group: 'Community', title: 'title', read: readAll_({ accountant: 0, owner: 'own' }), create: S_, edit: S_, del: S_, init: 'Applied',
